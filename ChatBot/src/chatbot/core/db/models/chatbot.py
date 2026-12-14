@@ -23,6 +23,16 @@ users = Table(
     "users",
     Base.metadata,
     Column("id", PgUUID(as_uuid=True), primary_key=True),
+    Column("username", String(100), nullable=False),
+    info={"external": True},
+)
+
+# Reference only: the backend writes revoked JWT ids here on logout.
+revoked_tokens = Table(
+    "revoked_tokens",
+    Base.metadata,
+    Column("id", PgUUID(as_uuid=True), primary_key=True),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
     info={"external": True},
 )
 

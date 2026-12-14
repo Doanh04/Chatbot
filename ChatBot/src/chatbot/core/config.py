@@ -1,3 +1,5 @@
+import base64
+import binascii
 from functools import lru_cache
 from pathlib import Path
 
@@ -46,7 +48,12 @@ class Settings(BaseSettings):
     r2_endpoint: str | None = None
     r2_access_key_id: str | None = None
     r2_secret_access_key: SecretStr | None = None
+    r2_project_prefix: str = "chatbot"
     storage_dir: Path = Path(__file__).resolve().parents[3] / "storage"
+
+# Config for verifying HS256 JWT tokens issued by BackendChatbot.
+    auth_jwt_secret_base64: SecretStr | None = None
+    auth_jwt_issuer: str = "backend-chatbot"
 
     @property
     def database_url(self) -> URL:
@@ -63,6 +70,27 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+@lru_cache
+def get_jwt_secret() -> bytes:
+    """Decode and validate the shared HS256 JWT secret from AUTH_JWT_SECRET_BASE64."""
+    settings = get_settings()
+    if (
+        settings.auth_jwt_secret_base64 is None
+        or not settings.auth_jwt_secret_base64.get_secret_value().strip()
+    ):
+        raise ValueError("AUTH_JWT_SECRET_BASE64 is required for JWT verification")
+    try:
+        secret = base64.b64decode(
+            settings.auth_jwt_secret_base64.get_secret_value().strip(),
+            validate=True,
+        )
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("AUTH_JWT_SECRET_BASE64 must be valid Base64") from exc
+    if len(secret) < 32:
+        raise ValueError("AUTH_JWT_SECRET_BASE64 must contain at least 32 random bytes")
+    return secret
 
 
 @lru_cache
@@ -120,7 +148,10 @@ def get_gemini_llm(model: str | None = None) -> ChatGoogleGenerativeAI:
 
 
 @lru_cache
-def get_gemini_llm_with_fallbacks(model: str | None = None) -> RunnableWithFallbacks:
+def get_gemini_llm_with_fallbacks(
+    model: str | None = None,
+    reasoning: bool = False,
+) -> RunnableWithFallbacks:
     """Try Gemini models in order, then use the local Ollama model on errors."""
     settings = get_settings()
     primary = get_gemini_llm(model)
@@ -131,5 +162,16 @@ def get_gemini_llm_with_fallbacks(model: str | None = None) -> RunnableWithFallb
         settings.gemini_model_gemma_4_31b,
     ))
     fallbacks = [get_gemini_llm(name) for name in models if name != primary.model]
-    fallbacks.append(get_llm())
+    fallbacks.append(get_llm(reasoning=reasoning))
     return primary.with_fallbacks(fallbacks)
+
+
+def get_chat_llm(
+    model: str | None = None,
+    reasoning: bool = False,
+) -> RunnableWithFallbacks | ChatOllama:
+    """Use Gemini with fallbacks when GEMINI_API_KEY is configured, else local Ollama."""
+    settings = get_settings()
+    if settings.gemini_api_key is not None and settings.gemini_api_key.get_secret_value().strip():
+        return get_gemini_llm_with_fallbacks(model=model, reasoning=reasoning)
+    return get_llm(reasoning=reasoning)

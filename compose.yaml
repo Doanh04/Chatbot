@@ -16,17 +16,25 @@ services:
       R2_ENDPOINT: ${R2_ENDPOINT:-}
       R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
       R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_PROJECT_PREFIX: ${R2_PROJECT_PREFIX:-chatbot}
+      AUTH_JWT_SECRET_BASE64: ${AUTH_JWT_SECRET_BASE64:?Set AUTH_JWT_SECRET_BASE64 in .env}
+      AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-backend-chatbot}
       DB_HOST: postgres-db
       DB_PORT: "5432"
       DB_NAME: chatbot
       DB_USER: chatbot
       DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - storage_data:/app/storage
     depends_on:
       postgres-db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   backend:
@@ -38,10 +46,15 @@ services:
       DB_NAME: chatbot
       DB_USER: chatbot
       DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
     ports:
       - "8080:8080"
     depends_on:
       postgres-db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   postgres-db:
@@ -60,6 +73,23 @@ services:
       timeout: 5s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes"]
+    volumes:
+      - redis_data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 volumes:
   postgres_data:
   storage_data:
+  redis_data:
