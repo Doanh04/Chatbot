@@ -4,7 +4,7 @@ Tài liệu này mô tả **code hiện tại**, không phải danh sách tính 
 
 ## Tổng quan
 
-- Workspace gồm `BackendChatbot/` (Java 21, Spring Boot 4.1.2), `ChatBot/` (Python >=3.12, FastAPI, SQLAlchemy async), và `compose.yaml` chạy hai service cùng PostgreSQL 17 và Redis 7.
+- Workspace gồm `BackendChatbot/` (Java 21, Spring Boot 4.1.2), `ChatBot/` (Python >=3.12, FastAPI, SQLAlchemy async), và `compose.yaml` chạy hai service cùng PostgreSQL 17, Redis 7 và Qdrant.
 - Backend quản lý đăng ký, đăng nhập, JWT, vai trò và bảng `users`. Python quản lý metadata thư mục, file, phiên chat, tin nhắn; cung cấp endpoint chat thử với Ollama.
 - `FrontendChatbot/` hiện chưa có source. `benchmarks/airllm70b/` là benchmark riêng. `ChatBot_git_backup/` là bản sao Git chưa được track, không phải source chính. Các thư mục này không được suy diễn thành thành phần đang chạy của ứng dụng.
 - Đọc `README.md`, `BackendChatbot/README.md`, `ChatBot/README.md` để biết ví dụ sử dụng; đối chiếu với code trước khi sửa vì README có thể chưa theo kịp các thay đổi chưa commit.
@@ -51,9 +51,11 @@ docker compose up --build -d
 docker compose run --rm app /app/.venv/bin/alembic upgrade head
 ```
 
-`GET http://localhost:8080/health` kiểm tra backend; `GET http://localhost:8000/health` kiểm tra Python. Health Python chỉ kiểm tra tiến trình HTTP, không xác nhận Ollama hay database. PostgreSQL, Redis và Python chỉ publish trên localhost trong Compose; backend publish cổng 8080.
+`GET http://localhost:8080/health` kiểm tra backend; `GET http://localhost:8000/health` kiểm tra Python. Health Python chỉ kiểm tra tiến trình HTTP, không xác nhận Ollama hay database. PostgreSQL, Redis, Qdrant (`6333`/`6334`) và Python chỉ publish trên localhost trong Compose; backend publish cổng 8080.
 
 Service `redis` (`redis:7-alpine`) nhận `REDIS_PASSWORD` qua `environment` của container (giống `POSTGRES_PASSWORD`) rồi truyền vào `--requirepass` khi khởi động, bật AOF và lưu dữ liệu ở volume `redis_data`. `app` và `backend` nhận `REDIS_HOST=redis`, `REDIS_PORT=6379`, `REDIS_PASSWORD` và chờ Redis healthy, nhưng code hiện **chưa** dùng Redis (chưa có client/dependency Redis).
+
+Service `qdrant` (`qdrant/qdrant:latest`) lưu dữ liệu ở volume `qdrant_data`, hỗ trợ `QDRANT_API_KEY` tùy chọn qua `QDRANT__SERVICE__API_KEY`. `app` nhận `QDRANT_HOST=qdrant`, `QDRANT_PORT=6333`, `QDRANT_GRPC_PORT=6334`, `QDRANT_API_KEY`, `QDRANT_COLLECTION` và chờ Qdrant healthy (chưa có client Qdrant trong code Python).
 
 Kiểm tra phù hợp với phần đã sửa:
 

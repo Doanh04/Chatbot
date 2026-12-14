@@ -55,6 +55,13 @@ class Settings(BaseSettings):
     auth_jwt_secret_base64: SecretStr | None = None
     auth_jwt_issuer: str = "backend-chatbot"
 
+# Config for the Qdrant vector database.
+    qdrant_host: str = "localhost"
+    qdrant_port: int = Field(default=6333, ge=1, le=65535)
+    qdrant_grpc_port: int = Field(default=6334, ge=1, le=65535)
+    qdrant_api_key: SecretStr | None = None
+    qdrant_collection: str = "knowledge_chunks"
+
     @property
     def database_url(self) -> URL:
         return URL.create(
