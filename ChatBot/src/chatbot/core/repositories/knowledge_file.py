@@ -1,10 +1,12 @@
 """CRUD operations for knowledge file records owned by a user."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from chatbot.core.db.models import KnowledgeFile, KnowledgeFolder
@@ -29,9 +31,10 @@ class KnowledgeFileRepository:
         error: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> KnowledgeFile:
+        clean_name = name.strip() if isinstance(name, str) else name
         self._validate_values(
             {
-                "name": name,
+                "name": clean_name,
                 "storage_key": storage_key,
                 "storage_backend": storage_backend,
                 "file_type": file_type,
@@ -44,7 +47,7 @@ class KnowledgeFileRepository:
         file = KnowledgeFile(
             user_id=user_id,
             folder_id=folder_id,
-            name=name,
+            name=clean_name,
             storage_key=storage_key,
             storage_backend=storage_backend,
             file_type=file_type,
@@ -70,18 +73,44 @@ class KnowledgeFileRepository:
         self,
         *,
         user_id: UUID,
+        folder_id: UUID | None = None,
+        status: str | None = None,
+        search: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[KnowledgeFile]:
         self._validate_page(limit=limit, offset=offset)
+        stmt = self._build_user_filter(
+            select(KnowledgeFile),
+            user_id=user_id,
+            folder_id=folder_id,
+            status=status,
+            search=search,
+        )
         result = await self.session.scalars(
-            select(KnowledgeFile)
-            .where(KnowledgeFile.user_id == user_id)
-            .order_by(KnowledgeFile.created_at.desc(), KnowledgeFile.id.desc())
+            stmt.order_by(KnowledgeFile.created_at.desc(), KnowledgeFile.id.desc())
             .limit(limit)
             .offset(offset)
         )
         return list(result.all())
+
+    async def count_by_user(
+        self,
+        *,
+        user_id: UUID,
+        folder_id: UUID | None = None,
+        status: str | None = None,
+        search: str | None = None,
+    ) -> int:
+        stmt = self._build_user_filter(
+            select(func.count()).select_from(KnowledgeFile),
+            user_id=user_id,
+            folder_id=folder_id,
+            status=status,
+            search=search,
+        )
+        total = await self.session.scalar(stmt)
+        return int(total or 0)
 
     async def list_by_folder_id(
         self,
@@ -91,18 +120,12 @@ class KnowledgeFileRepository:
         limit: int = 100,
         offset: int = 0,
     ) -> list[KnowledgeFile]:
-        self._validate_page(limit=limit, offset=offset)
-        result = await self.session.scalars(
-            select(KnowledgeFile)
-            .where(
-                KnowledgeFile.folder_id == folder_id,
-                KnowledgeFile.user_id == user_id,
-            )
-            .order_by(KnowledgeFile.created_at.desc(), KnowledgeFile.id.desc())
-            .limit(limit)
-            .offset(offset)
+        return await self.list_by_user(
+            user_id=user_id,
+            folder_id=folder_id,
+            limit=limit,
+            offset=offset,
         )
-        return list(result.all())
 
     async def update(
         self,
@@ -118,14 +141,18 @@ class KnowledgeFileRepository:
         invalid_fields = changes.keys() - allowed
         if invalid_fields:
             raise ValueError(f"Cannot update fields: {', '.join(sorted(invalid_fields))}")
-        self._validate_values(changes)
+
+        normalized = dict(changes)
+        if "name" in normalized and isinstance(normalized["name"], str):
+            normalized["name"] = normalized["name"].strip()
+        self._validate_values(normalized)
 
         file = await self.get_by_id(file_id=file_id, user_id=user_id)
         if file is None:
             return None
-        if "folder_id" in changes:
-            await self._ensure_owned_folder(folder_id=changes["folder_id"], user_id=user_id)
-        for field, value in changes.items():
+        if "folder_id" in normalized:
+            await self._ensure_owned_folder(folder_id=normalized["folder_id"], user_id=user_id)
+        for field, value in normalized.items():
             setattr(file, "_metadata" if field == "metadata" else field, value)
         await self.session.flush()
         return file
@@ -149,6 +176,24 @@ class KnowledgeFileRepository:
         )
         if owned_folder_id is None:
             raise ValueError("folder_id does not belong to user")
+
+    @staticmethod
+    def _build_user_filter(
+        stmt: Any,
+        *,
+        user_id: UUID,
+        folder_id: UUID | None = None,
+        status: str | None = None,
+        search: str | None = None,
+    ) -> Any:
+        stmt = stmt.where(KnowledgeFile.user_id == user_id)
+        if folder_id is not None:
+            stmt = stmt.where(KnowledgeFile.folder_id == folder_id)
+        if status is not None and status.strip():
+            stmt = stmt.where(KnowledgeFile.status == status.strip())
+        if search is not None and search.strip():
+            stmt = stmt.where(KnowledgeFile.name.ilike(f"%{search.strip()}%"))
+        return stmt
 
     @staticmethod
     def _validate_page(*, limit: int, offset: int) -> None:
