@@ -7,6 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from chatbot.api.auth import CurrentUser, get_current_user
+from chatbot.api.chat_session import router as chat_session_router
 from chatbot.api.knowledge_file import router as knowledge_file_router
 from chatbot.api.knowledge_folder import router as knowledge_folder_router
 from chatbot.core.config import get_chat_llm, get_settings
@@ -66,6 +67,7 @@ def _extract_model_name(response: Any, llm: Any) -> str:
 app = FastAPI(title="ChatBot")
 app.include_router(knowledge_folder_router)
 app.include_router(knowledge_file_router)
+app.include_router(chat_session_router)
 
 
 @app.get("/health")

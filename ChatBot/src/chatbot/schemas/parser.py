@@ -11,5 +11,6 @@ class ParsedDocument(BaseModel):
     filename: str
     extension: str
     text: str
+    preview_text: str = ""
     page_count: int | None = None
     char_count: int
