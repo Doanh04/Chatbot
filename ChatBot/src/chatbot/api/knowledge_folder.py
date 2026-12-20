@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from chatbot.api.auth import CurrentUser, get_current_user
+from chatbot.api.knowledge_file import get_storage_for_backend, get_vector_store
 from chatbot.core.db.session import get_db
 from chatbot.core.repositories import KnowledgeFolderRepository
 from chatbot.schemas.knowledge_folder import (
@@ -16,6 +17,9 @@ from chatbot.schemas.knowledge_folder import (
     FolderResponse,
     FolderUpdateRequest,
 )
+from chatbot.service.knowledge_folder import delete_knowledge_folder
+from chatbot.service.storage import StorageError
+from chatbot.service.vector_store import VectorStoreError
 
 router = APIRouter(prefix="/folders", tags=["folders"])
 
@@ -165,20 +169,26 @@ async def delete_folder(
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    repo = KnowledgeFolderRepository(db)
+    store = get_vector_store()
     try:
-        deleted = await repo.delete(folder_id=folder_id, user_id=current_user.id)
-        if not deleted:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Folder not found",
-            )
-        await db.commit()
-    except HTTPException:
-        await db.rollback()
-        raise
-    except Exception:
-        await db.rollback()
-        raise
+        deleted = await delete_knowledge_folder(
+            db,
+            get_storage_for_backend,
+            folder_id=folder_id,
+            user_id=current_user.id,
+            vector_store=store,
+        )
+    except (StorageError, VectorStoreError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to delete folder files from storage or vector store",
+        ) from exc
+    finally:
+        await store.close()
 
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Folder not found",
+        )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

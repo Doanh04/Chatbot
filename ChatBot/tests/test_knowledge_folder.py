@@ -14,6 +14,7 @@ from chatbot.api.app import app
 from chatbot.api.auth import CurrentUser, get_current_user
 from chatbot.core.db.session import get_db
 from chatbot.core.repositories import KnowledgeFolderRepository
+from chatbot.service.knowledge_folder import delete_knowledge_folder
 
 
 def _folder_record(
@@ -118,6 +119,54 @@ class KnowledgeFolderRepositoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(deleted)
         db.delete.assert_awaited_once_with(folder)
 
+    async def test_delete_folder_service_cleans_r2_qdrant_then_db(self) -> None:
+        folder = _folder_record(user_id=self.user_id, folder_id=self.folder_id)
+        files = [
+            SimpleNamespace(storage_key="chatbot/alice/a.pdf", storage_backend="r2"),
+            SimpleNamespace(storage_key="chatbot/alice/b.md", storage_backend="r2"),
+        ]
+        call_order: list[str] = []
+
+        db = AsyncMock()
+        scalar_result = MagicMock()
+        scalar_result.all.return_value = files
+        db.scalars.return_value = scalar_result
+        db.commit.side_effect = lambda: call_order.append("db_commit")
+
+        storage = MagicMock()
+        storage.delete = AsyncMock(
+            side_effect=lambda key: call_order.append(f"r2_delete:{key}")
+        )
+        vector_store = MagicMock()
+        vector_store.delete_by_folder = AsyncMock(
+            side_effect=lambda **_kw: call_order.append("qdrant_delete_folder")
+        )
+
+        with patch("chatbot.service.knowledge_folder.KnowledgeFolderRepository") as repo_cls:
+            repo_cls.return_value.get_by_id = AsyncMock(return_value=folder)
+            repo_cls.return_value.delete = AsyncMock(
+                side_effect=lambda **_kw: (call_order.append("db_delete_folder"), True)[1]
+            )
+            deleted = await delete_knowledge_folder(
+                db,
+                lambda _backend: storage,
+                folder_id=self.folder_id,
+                user_id=self.user_id,
+                vector_store=vector_store,
+            )
+
+        self.assertTrue(deleted)
+        self.assertEqual(
+            call_order,
+            [
+                "r2_delete:chatbot/alice/a.pdf",
+                "r2_delete:chatbot/alice/b.md",
+                "qdrant_delete_folder",
+                "db_delete_folder",
+                "db_commit",
+            ],
+        )
+
 
 class KnowledgeFolderEndpointTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -201,14 +250,25 @@ class KnowledgeFolderEndpointTests(unittest.TestCase):
 
     def test_delete_folder_and_requires_auth(self) -> None:
         folder_id = uuid.uuid4()
-        with patch("chatbot.api.knowledge_folder.KnowledgeFolderRepository") as repo_cls:
-            repo_cls.return_value.delete = AsyncMock(return_value=True)
+        fake_store = MagicMock()
+        fake_store.close = AsyncMock()
+        with (
+            patch(
+                "chatbot.api.knowledge_folder.delete_knowledge_folder",
+                AsyncMock(return_value=True),
+            ),
+            patch("chatbot.api.knowledge_folder.get_vector_store", return_value=fake_store),
+        ):
             response = self.client.delete(f"/folders/{folder_id}")
         self.assertEqual(response.status_code, 204)
-        self.db.commit.assert_awaited_once()
 
-        with patch("chatbot.api.knowledge_folder.KnowledgeFolderRepository") as repo_cls:
-            repo_cls.return_value.delete = AsyncMock(return_value=False)
+        with (
+            patch(
+                "chatbot.api.knowledge_folder.delete_knowledge_folder",
+                AsyncMock(return_value=False),
+            ),
+            patch("chatbot.api.knowledge_folder.get_vector_store", return_value=fake_store),
+        ):
             response = self.client.delete(f"/folders/{uuid.uuid4()}")
         self.assertEqual(response.status_code, 404)
 

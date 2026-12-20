@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from urllib.parse import quote
 from uuid import UUID
 
@@ -25,9 +26,13 @@ from chatbot.service.knowledge_file import (
     clean_filename,
     delete_knowledge_file,
     upload_knowledge_file,
+    validate_file_extension,
 )
 from chatbot.service.storage import ObjectStorage, R2Backend, StorageError
+from chatbot.service.vector_store import QdrantVectorStore, VectorStoreError
+from chatbot.workers.tasks import index_knowledge_file
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/files", tags=["files"])
 
 _READ_CHUNK = 1024 * 1024
@@ -53,6 +58,15 @@ def get_storage_for_backend(backend_name: str | None) -> ObjectStorage:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Storage backend '{backend_name}' is not available",
         ) from exc
+
+
+def get_vector_store() -> QdrantVectorStore:
+    return QdrantVectorStore()
+
+
+def enqueue_index_file(file_id: UUID) -> None:
+    """Push a knowledge file indexing job to the Celery Redis queue."""
+    index_knowledge_file.delay(str(file_id))
 
 
 async def _read_limited(upload: UploadFile, limit: int) -> bytes:
@@ -83,6 +97,7 @@ async def upload_file(
 ) -> FileResponse:
     try:
         filename = clean_filename(file.filename)
+        validate_file_extension(filename)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -120,6 +135,49 @@ async def upload_file(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Failed to store file on R2",
+        ) from exc
+
+    try:
+        enqueue_index_file(record.id)
+    except Exception:
+        logger.warning(
+            "Uploaded file %s to R2, but failed to enqueue Celery indexing task",
+            record.id,
+            exc_info=True,
+        )
+
+    return FileResponse.model_validate(record)
+
+
+@router.post(
+    "/{file_id}/reindex",
+    response_model=FileResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def reindex_file(
+    file_id: UUID,
+    current_user: CurrentUser = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> FileResponse:
+    repo = KnowledgeFileRepository(db)
+    record = await repo.update(
+        file_id=file_id,
+        user_id=current_user.id,
+        changes={"status": "pending", "error": None},
+    )
+    if record is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="File not found",
+        )
+    await db.commit()
+
+    try:
+        enqueue_index_file(record.id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to enqueue indexing job",
         ) from exc
 
     return FileResponse.model_validate(record)
@@ -288,6 +346,23 @@ async def update_file(
         await db.rollback()
         raise
 
+    if "folder_id" in changes and (record.chunks > 0 or record.status == "ready"):
+        store = get_vector_store()
+        try:
+            await store.update_file_folder(
+                user_id=current_user.id,
+                file_id=record.id,
+                folder_id=record.folder_id,
+            )
+        except VectorStoreError:
+            logger.warning(
+                "Updated folder_id in DB for file %s, but Qdrant payload sync failed",
+                record.id,
+                exc_info=True,
+            )
+        finally:
+            await store.close()
+
     return FileResponse.model_validate(record)
 
 
@@ -297,18 +372,22 @@ async def delete_file(
     current_user: CurrentUser = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
+    store = get_vector_store()
     try:
         deleted = await delete_knowledge_file(
             db,
             get_storage_for_backend,
             file_id=file_id,
             user_id=current_user.id,
+            vector_store=store,
         )
-    except StorageError as exc:
+    except (StorageError, VectorStoreError) as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Failed to delete file from storage",
+            detail="Failed to delete file from storage or vector store",
         ) from exc
+    finally:
+        await store.close()
 
     if not deleted:
         raise HTTPException(

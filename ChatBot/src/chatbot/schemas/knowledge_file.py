@@ -8,6 +8,18 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class FileUploadInput(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    user_id: UUID
+    username: str
+    project: str
+    filename: str
+    content: bytes
+    content_type: str | None = None
+    folder_id: UUID | None = None
+
+
 class FileUpdateRequest(BaseModel):
     name: str | None = Field(default=None, max_length=255)
     folder_id: UUID | None = None

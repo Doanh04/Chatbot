@@ -21,6 +21,7 @@ from chatbot.service.knowledge_file import (
     clean_filename,
     delete_knowledge_file,
     upload_knowledge_file,
+    validate_file_extension,
 )
 from chatbot.service.storage import StorageError, StoredObject
 
@@ -81,6 +82,13 @@ class R2KeyAndFilenameTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_r2_key("chatbot", "alice/bob", "a.pdf")
 
+    def test_validate_file_extension_allows_only_supported_documents(self) -> None:
+        for allowed in ("notes.md", "DOC.MD", "report.pdf", "readme.txt", "old.doc", "spec.docx"):
+            self.assertTrue(validate_file_extension(allowed).startswith("."))
+        for rejected in ("photo.png", "archive.zip", "script.exe", "sheet.csv", "no_extension"):
+            with self.assertRaises(ValueError):
+                validate_file_extension(rejected)
+
 
 class KnowledgeFileServiceTests(unittest.IsolatedAsyncioTestCase):
     def _upload_input(self, folder_id: uuid.UUID | None = None) -> FileUploadInput:
@@ -98,7 +106,9 @@ class KnowledgeFileServiceTests(unittest.IsolatedAsyncioTestCase):
         db = AsyncMock()
         storage = MagicMock()
         storage.put_at = AsyncMock(
-            side_effect=lambda k, c, t: StoredObject(k, "r2", len(c), t)
+            side_effect=lambda k, c, t: StoredObject(
+                key=k, backend="r2", size=len(c), content_type=t
+            )
         )
         with patch("chatbot.service.knowledge_file.KnowledgeFileRepository") as repo_cls:
             repo_cls.return_value.create = AsyncMock(return_value="saved-record")
@@ -119,7 +129,9 @@ class KnowledgeFileServiceTests(unittest.IsolatedAsyncioTestCase):
         db = AsyncMock()
         storage = MagicMock()
         storage.put_at = AsyncMock(
-            side_effect=lambda k, c, t: StoredObject(k, "r2", len(c), t)
+            side_effect=lambda k, c, t: StoredObject(
+                key=k, backend="r2", size=len(c), content_type=t
+            )
         )
         storage.delete = AsyncMock()
         with patch("chatbot.service.knowledge_file.KnowledgeFileRepository") as repo_cls:
@@ -143,22 +155,39 @@ class KnowledgeFileServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_delete_removes_r2_object_and_db_record(self) -> None:
         user_id = uuid.uuid4()
-        record = _file_record(user_id=user_id)
+        record = _file_record(user_id=user_id, status="pending")
+        call_order: list[str] = []
+
         db = AsyncMock()
+        db.commit.side_effect = lambda: call_order.append("db_commit")
         storage = MagicMock()
-        storage.delete = AsyncMock()
+        storage.delete = AsyncMock(side_effect=lambda _key: call_order.append("r2_delete"))
+        vector_store = MagicMock()
+        vector_store.delete_by_file = AsyncMock(
+            side_effect=lambda **_kw: call_order.append("qdrant_delete")
+        )
         with patch("chatbot.service.knowledge_file.KnowledgeFileRepository") as repo_cls:
             repo_cls.return_value.get_by_id = AsyncMock(return_value=record)
-            repo_cls.return_value.delete = AsyncMock(return_value=True)
+            repo_cls.return_value.delete = AsyncMock(
+                side_effect=lambda **_kw: (call_order.append("db_delete"), True)[1]
+            )
             deleted = await delete_knowledge_file(
                 db,
                 lambda _name: storage,
                 file_id=record.id,
                 user_id=user_id,
+                vector_store=vector_store,
             )
 
         self.assertTrue(deleted)
+        self.assertEqual(
+            call_order,
+            ["r2_delete", "qdrant_delete", "db_delete", "db_commit"],
+        )
         storage.delete.assert_awaited_once_with(record.storage_key)
+        vector_store.delete_by_file.assert_awaited_once_with(
+            user_id=user_id, file_id=record.id
+        )
         repo_cls.return_value.delete.assert_awaited_once_with(
             file_id=record.id, user_id=user_id
         )
@@ -187,6 +216,7 @@ class KnowledgeFileEndpointTests(unittest.TestCase):
                 "chatbot.api.knowledge_file.upload_knowledge_file",
                 AsyncMock(return_value=record),
             ) as mock_upload,
+            patch("chatbot.api.knowledge_file.enqueue_index_file") as mock_enqueue,
         ):
             response = self.client.post(
                 "/files/upload",
@@ -195,6 +225,7 @@ class KnowledgeFileEndpointTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 201, response.text)
         self.assertEqual(response.json()["storage_backend"], "r2")
+        mock_enqueue.assert_called_once_with(record.id)
         sent = mock_upload.await_args.args[2]
         self.assertEqual(
             (sent.project, sent.username, sent.filename, sent.content),
@@ -203,6 +234,11 @@ class KnowledgeFileEndpointTests(unittest.TestCase):
 
         response = self.client.post(
             "/files/upload", files={"file": ("empty.txt", b"", "text/plain")}
+        )
+        self.assertEqual(response.status_code, 400)
+
+        response = self.client.post(
+            "/files/upload", files={"file": ("image.png", b"png-bytes", "image/png")}
         )
         self.assertEqual(response.status_code, 400)
 
@@ -269,8 +305,17 @@ class KnowledgeFileEndpointTests(unittest.TestCase):
         self.assertIn("attachment", dl_resp.headers["content-disposition"])
 
     def test_update_delete_and_requires_auth(self) -> None:
-        record = _file_record(user_id=self.user.id, name="renamed.pdf", folder_id=None)
-        with patch("chatbot.api.knowledge_file.KnowledgeFileRepository") as repo_cls:
+        record = _file_record(
+            user_id=self.user.id, name="renamed.pdf", folder_id=None, status="ready"
+        )
+        record.chunks = 2
+        fake_store = MagicMock()
+        fake_store.update_file_folder = AsyncMock()
+        fake_store.close = AsyncMock()
+        with (
+            patch("chatbot.api.knowledge_file.KnowledgeFileRepository") as repo_cls,
+            patch("chatbot.api.knowledge_file.get_vector_store", return_value=fake_store),
+        ):
             repo_cls.return_value.update = AsyncMock(return_value=record)
             response = self.client.patch(
                 f"/files/{record.id}",
@@ -279,20 +324,40 @@ class KnowledgeFileEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["name"], "renamed.pdf")
         self.db.commit.assert_awaited_once()
+        fake_store.update_file_folder.assert_awaited_once_with(
+            user_id=self.user.id,
+            file_id=record.id,
+            folder_id=None,
+        )
+
+        with (
+            patch("chatbot.api.knowledge_file.KnowledgeFileRepository") as repo_cls,
+            patch("chatbot.api.knowledge_file.enqueue_index_file") as mock_enqueue,
+        ):
+            repo_cls.return_value.update = AsyncMock(return_value=record)
+            reindex_resp = self.client.post(f"/files/{record.id}/reindex")
+        self.assertEqual(reindex_resp.status_code, 202, reindex_resp.text)
+        mock_enqueue.assert_called_once_with(record.id)
 
         response = self.client.patch(f"/files/{record.id}", json={})
         self.assertEqual(response.status_code, 400)
 
-        with patch(
-            "chatbot.api.knowledge_file.delete_knowledge_file",
-            AsyncMock(return_value=True),
+        with (
+            patch(
+                "chatbot.api.knowledge_file.delete_knowledge_file",
+                AsyncMock(return_value=True),
+            ),
+            patch("chatbot.api.knowledge_file.get_vector_store", return_value=fake_store),
         ):
             response = self.client.delete(f"/files/{record.id}")
         self.assertEqual(response.status_code, 204)
 
-        with patch(
-            "chatbot.api.knowledge_file.delete_knowledge_file",
-            AsyncMock(return_value=False),
+        with (
+            patch(
+                "chatbot.api.knowledge_file.delete_knowledge_file",
+                AsyncMock(return_value=False),
+            ),
+            patch("chatbot.api.knowledge_file.get_vector_store", return_value=fake_store),
         ):
             response = self.client.delete(f"/files/{uuid.uuid4()}")
         self.assertEqual(response.status_code, 404)

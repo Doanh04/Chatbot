@@ -1,28 +1,10 @@
-"""Backend-neutral object storage results."""
+"""Backend-neutral object storage results (re-exported from schemas.storage)."""
 
-from dataclasses import dataclass
-
-
-@dataclass(frozen=True)
-class StoredObject:
-    key: str
-    backend: str
-    size: int
-    content_type: str | None = None
-
-
-@dataclass(frozen=True)
-class ObjectHead:
-    size: int
-    content_type: str | None = None
-
-
-@dataclass(frozen=True)
-class UploadedPart:
-    part_number: int
-    size: int
-    etag: str
+from chatbot.schemas.storage import ObjectHead, StoredObject, UploadedPart
 
 
 class StorageError(RuntimeError):
     """A storage operation failed."""
+
+
+__all__ = ["ObjectHead", "StorageError", "StoredObject", "UploadedPart"]
