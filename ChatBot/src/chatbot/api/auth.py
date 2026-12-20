@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import binascii
 from collections.abc import Callable
-from dataclasses import dataclass
 import uuid
 
 from fastapi import Depends, HTTPException, status
@@ -18,27 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from chatbot.core.config import get_settings
 from chatbot.core.db.models.chatbot import revoked_tokens, users
 from chatbot.core.db.session import get_db
+from chatbot.schemas.auth import CurrentUser, TokenClaims
 
 _bearer_scheme = HTTPBearer(auto_error=False)
-
-
-@dataclass(frozen=True)
-class TokenClaims:
-    """Verified claims extracted from a backend-issued JWT."""
-
-    user_id: uuid.UUID
-    token_id: uuid.UUID
-    roles: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class CurrentUser:
-    """Authenticated user identity resolved from a verified JWT and DB lookup."""
-
-    id: uuid.UUID
-    username: str
-    token_id: uuid.UUID | None = None
-    roles: tuple[str, ...] = ()
 
 
 def _unauthorized(detail: str) -> HTTPException:

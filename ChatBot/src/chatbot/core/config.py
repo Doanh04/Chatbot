@@ -2,6 +2,7 @@ import base64
 import binascii
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import quote
 
 import boto3
 from botocore.client import BaseClient
@@ -43,6 +44,16 @@ class Settings(BaseSettings):
     gemini_model_gemma_4_31b: str = "gemma-4-31b-it"
     gemini_default_model: str = "gemini-3.5-flash-lite"
 
+# Config for embedding models (Gemini Developer API).
+    embedding_provider: str = "gemini"
+    embedding_model: str = "gemini-embedding-2"
+    embedding_dimension: int = Field(default=768, ge=1)
+    embedding_max_rpm: int = Field(default=90, ge=1)
+    embedding_max_tpm: int = Field(default=27000, ge=1)
+    embedding_max_rpd: int = Field(default=900, ge=1)
+    embedding_max_retries: int = Field(default=3, ge=0)
+    embedding_timeout: int = Field(default=60, ge=1)
+
 # Config for the S3-compatible bucket (Cloudflare R2) for storing files.
     r2_bucket: str | None = None
     r2_endpoint: str | None = None
@@ -62,6 +73,12 @@ class Settings(BaseSettings):
     qdrant_api_key: SecretStr | None = None
     qdrant_collection: str = "knowledge_chunks"
 
+# Config for the Redis broker used by Celery workers.
+    redis_host: str = "localhost"
+    redis_port: int = Field(default=6379, ge=1, le=65535)
+    redis_db: int = Field(default=0, ge=0, le=15)
+    redis_password: SecretStr | None = None
+
     @property
     def database_url(self) -> URL:
         return URL.create(
@@ -72,6 +89,18 @@ class Settings(BaseSettings):
             port=self.db_port,
             database=self.db_name,
         )
+
+    @property
+    def redis_url(self) -> str:
+        password = (
+            self.redis_password.get_secret_value()
+            if self.redis_password is not None
+            else ""
+        )
+        if password:
+            encoded = quote(password, safe="")
+            return f"redis://:{encoded}@{self.redis_host}:{self.redis_port}/{self.redis_db}"
+        return f"redis://{self.redis_host}:{self.redis_port}/{self.redis_db}"
 
 
 @lru_cache

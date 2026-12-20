@@ -159,7 +159,11 @@ class R2Backend(StorageBackend):
             except Exception as exc:
                 raise StorageError(f"Failed to list multipart parts for '{key}'") from exc
             parts.extend(
-                UploadedPart(p["PartNumber"], p["Size"], _etag(p["ETag"]))
+                UploadedPart(
+                    part_number=p["PartNumber"],
+                    size=p["Size"],
+                    etag=_etag(p["ETag"]),
+                )
                 for p in response.get("Parts", [])
             )
             if not response.get("IsTruncated"):

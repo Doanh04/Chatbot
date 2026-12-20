@@ -1,37 +1,47 @@
 name: chatbot
 
+x-chatbot-env: &chatbot-env
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3-vi:latest}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_MODEL_35_FLASH_LITE: ${GEMINI_MODEL_35_FLASH_LITE:-gemini-3.5-flash-lite}
+  GEMINI_MODEL_31_FLASH_LITE: ${GEMINI_MODEL_31_FLASH_LITE:-gemini-3.1-flash-lite}
+  GEMINI_MODEL_GEMMA_4_26B: ${GEMINI_MODEL_GEMMA_4_26B:-gemma-4-26b-a4b-it}
+  GEMINI_MODEL_GEMMA_4_31B: ${GEMINI_MODEL_GEMMA_4_31B:-gemma-4-31b-it}
+  GEMINI_DEFAULT_MODEL: ${GEMINI_DEFAULT_MODEL:-gemini-3.5-flash-lite}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-gemini}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-gemini-embedding-2}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-768}
+  EMBEDDING_MAX_RPM: ${EMBEDDING_MAX_RPM:-90}
+  EMBEDDING_MAX_TPM: ${EMBEDDING_MAX_TPM:-27000}
+  EMBEDDING_MAX_RPD: ${EMBEDDING_MAX_RPD:-900}
+  EMBEDDING_MAX_RETRIES: ${EMBEDDING_MAX_RETRIES:-3}
+  EMBEDDING_TIMEOUT: ${EMBEDDING_TIMEOUT:-60}
+  R2_BUCKET: ${R2_BUCKET:-}
+  R2_ENDPOINT: ${R2_ENDPOINT:-}
+  R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+  R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+  R2_PROJECT_PREFIX: ${R2_PROJECT_PREFIX:-chatbot}
+  AUTH_JWT_SECRET_BASE64: ${AUTH_JWT_SECRET_BASE64:?Set AUTH_JWT_SECRET_BASE64 in .env}
+  AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-backend-chatbot}
+  DB_HOST: postgres-db
+  DB_PORT: "5432"
+  DB_NAME: chatbot
+  DB_USER: chatbot
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+  QDRANT_HOST: qdrant
+  QDRANT_PORT: "6333"
+  QDRANT_GRPC_PORT: "6334"
+  QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-knowledge_chunks}
+
 services:
   app:
     build: ./ChatBot
-    environment:
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3-vi:latest}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL_35_FLASH_LITE: ${GEMINI_MODEL_35_FLASH_LITE:-gemini-3.5-flash-lite}
-      GEMINI_MODEL_31_FLASH_LITE: ${GEMINI_MODEL_31_FLASH_LITE:-gemini-3.1-flash-lite}
-      GEMINI_MODEL_GEMMA_4_26B: ${GEMINI_MODEL_GEMMA_4_26B:-gemma-4-26b-a4b-it}
-      GEMINI_MODEL_GEMMA_4_31B: ${GEMINI_MODEL_GEMMA_4_31B:-gemma-4-31b-it}
-      GEMINI_DEFAULT_MODEL: ${GEMINI_DEFAULT_MODEL:-gemini-3.5-flash-lite}
-      R2_BUCKET: ${R2_BUCKET:-}
-      R2_ENDPOINT: ${R2_ENDPOINT:-}
-      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
-      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
-      R2_PROJECT_PREFIX: ${R2_PROJECT_PREFIX:-chatbot}
-      AUTH_JWT_SECRET_BASE64: ${AUTH_JWT_SECRET_BASE64:?Set AUTH_JWT_SECRET_BASE64 in .env}
-      AUTH_JWT_ISSUER: ${AUTH_JWT_ISSUER:-backend-chatbot}
-      DB_HOST: postgres-db
-      DB_PORT: "5432"
-      DB_NAME: chatbot
-      DB_USER: chatbot
-      DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      REDIS_HOST: redis
-      REDIS_PORT: "6379"
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
-      QDRANT_HOST: qdrant
-      QDRANT_PORT: "6333"
-      QDRANT_GRPC_PORT: "6334"
-      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
-      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-knowledge_chunks}
+    environment: *chatbot-env
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -43,6 +53,32 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_healthy
+
+  # Dedicated Celery worker for downloading uploaded files from R2 and indexing into Qdrant.
+  worker:
+    build: ./ChatBot
+    command:
+      [
+        "celery",
+        "-A",
+        "chatbot.workers.celery_app:celery_app",
+        "worker",
+        "--loglevel=info",
+        "-Q",
+        "indexing",
+        "--concurrency=2",
+      ]
+    environment: *chatbot-env
+    volumes:
+      - storage_data:/app/storage
+    depends_on:
+      postgres-db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    restart: unless-stopped
 
   backend:
     build: ./BackendChatbot
@@ -97,7 +133,7 @@ services:
       retries: 10
 
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.20
     environment:
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
     volumes:

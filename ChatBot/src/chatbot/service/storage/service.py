@@ -62,7 +62,12 @@ class ObjectStorage:
         self, key: str, content: bytes, content_type: str | None = None
     ) -> StoredObject:
         await asyncio.to_thread(self._backend.put, key, content, content_type)
-        return StoredObject(key, self.backend_name, len(content), content_type)
+        return StoredObject(
+            key=key,
+            backend=self.backend_name,
+            size=len(content),
+            content_type=content_type,
+        )
 
     async def get(self, key: str) -> bytes:
         return await asyncio.to_thread(self._backend.get, key)

@@ -209,8 +209,18 @@ class AuthDependencyTests(unittest.IsolatedAsyncioTestCase):
 
     def test_require_roles(self) -> None:
         admin_only = require_roles("ADMIN")
-        admin_user = CurrentUser(self.user_id, "admin", self.token_id, ("ADMIN",))
-        normal_user = CurrentUser(self.user_id, "alice", self.token_id, ("USER",))
+        admin_user = CurrentUser(
+            id=self.user_id,
+            username="admin",
+            token_id=self.token_id,
+            roles=("ADMIN",),
+        )
+        normal_user = CurrentUser(
+            id=self.user_id,
+            username="alice",
+            token_id=self.token_id,
+            roles=("USER",),
+        )
 
         self.assertEqual(admin_only(admin_user), admin_user)
         with self.assertRaises(HTTPException) as ctx:
