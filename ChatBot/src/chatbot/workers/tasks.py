@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
 from chatbot.core.config import get_settings
-from chatbot.service.indexing import index_knowledge_file_record
+from chatbot.service.service import index_knowledge_file_record
 from chatbot.workers.celery_app import INDEXING_QUEUE, celery_app
 
 logger = logging.getLogger(__name__)

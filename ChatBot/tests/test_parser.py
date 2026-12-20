@@ -56,12 +56,23 @@ class DocumentParserTests(unittest.TestCase):
         self.assertEqual(txt.text, "Line 1\nLine 2")
 
     def test_parse_pdf_multipage(self) -> None:
-        pdf_bytes = _make_pdf_bytes(["I. Overview\nHello PDF", "II. Details\nSecond page"])
+        pdf_bytes = _make_pdf_bytes(
+            [
+                "Page 1 content",
+                "Page 2 content",
+                "Page 3 content",
+                "Page 4 should not be in preview",
+                "Page 5 should not be in preview",
+            ]
+        )
         parsed = parse_document("report.pdf", pdf_bytes)
         self.assertEqual(parsed.extension, ".pdf")
-        self.assertEqual(parsed.page_count, 2)
-        self.assertIn("I. Overview", parsed.text)
-        self.assertIn("Second page", parsed.text)
+        self.assertEqual(parsed.page_count, 5)
+        self.assertIn("Page 1 content", parsed.text)
+        self.assertIn("Page 5 should not be in preview", parsed.text)
+        self.assertIn("Page 1 content", parsed.preview_text)
+        self.assertIn("Page 3 content", parsed.preview_text)
+        self.assertNotIn("Page 4 should not be in preview", parsed.preview_text)
 
     def test_parse_docx_with_paragraphs_and_table_order(self) -> None:
         parsed = parse_document("spec.docx", _make_docx_bytes())

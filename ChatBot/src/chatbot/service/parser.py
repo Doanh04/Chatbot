@@ -20,6 +20,10 @@ import pymupdf
 
 from chatbot.schemas.parser import ParsedDocument
 
+PREVIEW_MAX_PAGES = 3
+PREVIEW_MAX_WORDS = 1500
+PREVIEW_MAX_CHARS = 12000
+
 
 class DocumentParseError(RuntimeError):
     """Raised when a document cannot be parsed or contains no extractable text."""
@@ -45,7 +49,7 @@ def _decode_plain_text(content: bytes) -> str:
     raise DocumentParseError("Unable to decode text file")
 
 
-def _parse_pdf(content: bytes) -> tuple[str, int]:
+def _parse_pdf(content: bytes) -> tuple[str, str, int]:
     try:
         doc = pymupdf.open(stream=content, filetype="pdf")
     except Exception as exc:
@@ -54,11 +58,14 @@ def _parse_pdf(content: bytes) -> tuple[str, int]:
     try:
         page_count = len(doc)
         pages: list[str] = []
-        for page in doc:
+        preview_pages: list[str] = []
+        for idx, page in enumerate(doc):
             page_text = page.get_text("text").strip()
             if page_text:
                 pages.append(page_text)
-        return "\n\n".join(pages), page_count
+                if idx < PREVIEW_MAX_PAGES:
+                    preview_pages.append(page_text)
+        return "\n\n".join(pages), "\n\n".join(preview_pages), page_count
     except Exception as exc:
         raise DocumentParseError(f"Failed to read PDF content: {exc}") from exc
     finally:
@@ -139,18 +146,31 @@ def _parse_legacy_doc(content: bytes) -> str:
     return result.stdout
 
 
+def _build_preview_text(cleaned_text: str, raw_preview: str | None = None) -> str:
+    source = _normalize_text(raw_preview) if raw_preview else cleaned_text
+    if not source:
+        source = cleaned_text
+    words = source.split()
+    if len(words) > PREVIEW_MAX_WORDS:
+        source = " ".join(words[:PREVIEW_MAX_WORDS])
+    if len(source) > PREVIEW_MAX_CHARS:
+        source = source[:PREVIEW_MAX_CHARS].rstrip()
+    return source
+
+
 def parse_document(filename: str, content: bytes) -> ParsedDocument:
-    """Extract normalized text from supported document bytes (.md, .txt, .pdf, .docx, .doc)."""
+    """Extract normalized text and first-3-pages preview from supported documents."""
     if not content:
         raise DocumentParseError("Document content is empty")
 
     extension = PurePosixPath(filename.replace("\\", "/")).suffix.lower()
     page_count: int | None = None
+    raw_preview: str | None = None
 
     if extension in {".txt", ".md"}:
         raw_text = _decode_plain_text(content)
     elif extension == ".pdf":
-        raw_text, page_count = _parse_pdf(content)
+        raw_text, raw_preview, page_count = _parse_pdf(content)
     elif extension == ".docx":
         raw_text = _parse_docx(content)
     elif extension == ".doc":
@@ -164,10 +184,12 @@ def parse_document(filename: str, content: bytes) -> ParsedDocument:
     if not cleaned:
         raise DocumentParseError("No extractable text found in document")
 
+    preview = _build_preview_text(cleaned, raw_preview)
     return ParsedDocument(
         filename=filename,
         extension=extension,
         text=cleaned,
+        preview_text=preview,
         page_count=page_count,
         char_count=len(cleaned),
     )
